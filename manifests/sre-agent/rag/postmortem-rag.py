@@ -22,6 +22,12 @@ Qdrant Cloud, un post-mortem se lit champ par champ au lieu d'un blob.
 Anti-suspension free tier : un thread keepalive interroge la collection
 toutes les 12 h (suspension à 7 jours d'inactivité, suppression à 28).
 
+v3 (12/2026) : le cluster Cloud a malgré tout été supprimé (VM éteinte =>
+pas de keepalive). Qdrant est désormais AUTO-HÉBERGÉ dans k3s
+(manifests/sre-agent/rag/qdrant.yaml) ; le keepalive reste comme sonde de
+santé. Au démarrage, _rehydrate() repeuple une base vide/incomplète depuis
+le cache local (vecteurs inclus, sans appel Gemini).
+
 Embeddings : API Gemini (gratuite, même clé que l'agent), 3072 dimensions
 par défaut — les vecteurs 3072d sont pré-normalisés par Gemini, la distance
 Cosine de Qdrant s'applique directement.
@@ -270,7 +276,45 @@ def resync(force=False):
                 _save()
 
 
-PM_BOOST = 0.05   # bonus de score des post-mortems : à similarité proche,
+def _rehydrate():
+    """Réhydratation (v3) : si la base Qdrant contient MOINS de points que le
+    cache local (cluster perdu, nouvelle instance, migration Cloud -> k3s),
+    remet en file tous les documents du cache. Le resync qui suit les
+    repousse avec leurs vecteurs déjà calculés — aucun appel d'embedding.
+    Idempotent : ids déterministes (uuid5 du titre) = upsert, pas doublon."""
+    try:
+        info = _qdrant("GET", f"/collections/{COLLECTION}")
+        remote = info.get("result", {}).get("points_count") or 0
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        remote = 0
+    with _lock:
+        local = len(_cache["docs"])
+        if remote >= local:
+            return
+        queued = set(_cache["pending"])
+        missing = [d["id"] for d in _cache["docs"] if d["id"] not in queued]
+        _cache["pending"].extend(missing)
+        _save()
+    log(f"réhydratation : Qdrant={remote} points < cache={local} documents "
+        f"-> {len(missing)} documents remis en file")
+
+
+def _startup_sync(attempts=20, wait_s=30):
+    # Qdrant peut démarrer APRÈS le RAG (même sync ArgoCD) : on réessaie
+    # la réhydratation ~10 min avant d'abandonner jusqu'au prochain start.
+    for i in range(attempts):
+        try:
+            _rehydrate()
+            break
+        except Exception as e:
+            log(f"réhydratation en attente de Qdrant ({i + 1}/{attempts}) : {e}")
+            time.sleep(wait_s)
+    resync(force=True)
+
+
+PM_BOOST = 0.05  # bonus de score des post-mortems : à similarité proche,
                   # un document dont la cause a été CONFIRMÉE après coup
                   # passe devant un simple diagnostic à chaud.
 LOWCONF_MALUS = 0.05   # G3 : un diagnostic auto-déclaré "confiance basse"
@@ -562,7 +606,6 @@ if __name__ == "__main__":
         f"{len(_cache['pending'])} en attente)")
     if QDRANT_URL:
         threading.Thread(target=_keepalive, daemon=True).start()
-        threading.Thread(target=resync, kwargs={"force": True},
-                         daemon=True).start()
+        threading.Thread(target=_startup_sync, daemon=True).start()
     ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 

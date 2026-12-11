@@ -1,6 +1,7 @@
 namespace: monitoring
 resources:
   - rag-deployment.yaml
+  - qdrant.yaml
 configMapGenerator:
   - name: postmortem-rag-script
     files:
