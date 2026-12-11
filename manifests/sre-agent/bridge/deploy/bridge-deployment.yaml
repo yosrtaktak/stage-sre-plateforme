@@ -45,7 +45,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: bridge
-          image: ghcr.io/yosrtaktak/sre-bridge:sha-bba19f1@sha256:7a16772dd60ab1468060c2cfa3c7e3932ccf002c3c0de8c0be7e0575623e4a62
+          image: ghcr.io/yosrtaktak/sre-bridge:sha-86d3044@sha256:7c0da1e0ed762a3e775b6434df11a422f01798321e04ea10da154e36c30f0126
           env:
             - name: HOLMES_URL
               value: "http://holmesgpt-holmes.monitoring.svc.cluster.local:80"
