@@ -1,0 +1,117 @@
+# =============================================================================
+#  qdrant : base vectorielle AUTO-HÉBERGÉE dans k3s (remplace Qdrant Cloud)
+# -----------------------------------------------------------------------------
+#  12/2026 : le cluster Qdrant Cloud (free tier) a été SUPPRIMÉ par le
+#  fournisseur après une longue inactivité (VM éteinte : le keepalive 12 h du
+#  RAG ne tourne pas quand le cluster k3s est arrêté). Le RAG avait basculé
+#  sur son cache local (223 documents, vecteurs inclus) — aucune perte.
+#
+#  Choix : Qdrant auto-hébergé plutôt que Chroma —
+#   - même API REST : postmortem-rag.py inchangé côté client (QDRANT_URL) ;
+#   - plus de dépendance à un free tier qui expire ;
+#   - données sur PVC local-path, à côté du cache du RAG.
+#  Réindexation : au démarrage, le RAG compare le nombre de points Qdrant à
+#  son cache et remet en file tous les documents manquants (réhydratation,
+#  sans appel Gemini : les vecteurs sont déjà dans le cache).
+#
+#  Sécurité : pas d'API key (service interne). L'accès est restreint par la
+#  NetworkPolicy ci-dessous au SEUL pod postmortem-rag (+ kubelet pour les
+#  probes) — même logique que le correctif S1 (network-policies.yaml).
+# =============================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: qdrant
+  namespace: monitoring
+  labels:
+    app: qdrant
+spec:
+  serviceName: qdrant
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qdrant
+  template:
+    metadata:
+      labels:
+        app: qdrant
+    spec:
+      priorityClassName: sre-agent
+      containers:
+        - name: qdrant
+          image: qdrant/qdrant:v1.12.4
+          env:
+            - name: QDRANT__TELEMETRY_DISABLED
+              value: "true"
+            - name: QDRANT__LOG_LEVEL
+              value: "WARN"
+          ports:
+            - name: http
+              containerPort: 6333
+          readinessProbe:
+            httpGet: { path: /readyz, port: 6333 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /livez, port: 6333 }
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            # ~230 points x 3072 dims ≈ 3 Mo de vecteurs : très largement
+            # dimensionné ; le CPU limite reste bas (VM à 6 vCPU partagés).
+            requests: { cpu: 20m, memory: 96Mi }
+            limits: { cpu: 300m, memory: 384Mi }
+          volumeMounts:
+            - name: storage
+              mountPath: /qdrant/storage
+  volumeClaimTemplates:
+    - metadata:
+        name: storage
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  namespace: monitoring
+  labels:
+    app: qdrant
+spec:
+  selector:
+    app: qdrant
+  ports:
+    - name: http
+      port: 6333
+      targetPort: 6333
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: qdrant-ingress
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app: qdrant
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: postmortem-rag
+        - ipBlock:
+            cidr: 10.0.2.15/32        # kubelet (probes readiness/liveness)
+      ports:
+        - port: 6333
+          protocol: TCP

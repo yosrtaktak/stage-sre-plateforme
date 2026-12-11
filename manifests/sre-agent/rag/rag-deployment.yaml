@@ -48,24 +48,12 @@ spec:
             #     https://generativelanguage.googleapis.com/v1beta/models | grep -i embed
             - name: EMBED_MODEL
               value: "gemini-embedding-001"
-            # v2 — stockage Qdrant Cloud (free tier 1 Go, REST pur).
-            # Secret à créer depuis cloud.qdrant.io (URL du cluster + clé) :
-            #   kubectl -n monitoring create secret generic qdrant-cloud \
-            #     --from-literal=url='https://xxx.cloud.qdrant.io:6333' \
-            #     --from-literal=api-key='...'
-            # Sans ce Secret (optional: true) : mode local v1, index en cache.
+            # v3 (12/2026) — Qdrant AUTO-HÉBERGÉ dans le cluster (qdrant.yaml).
+            # Remplace Qdrant Cloud (free tier supprimé après inactivité).
+            # Service interne sans API key, protégé par NetworkPolicy ;
+            # plus de Secret qdrant-cloud. Rollback mode local : vider l'URL.
             - name: QDRANT_URL
-              valueFrom:
-                secretKeyRef:
-                  name: qdrant-cloud
-                  key: url
-                  optional: true
-            - name: QDRANT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: qdrant-cloud
-                  key: api-key
-                  optional: true
+              value: "http://qdrant.monitoring.svc.cluster.local:6333"
             - name: COLLECTION
               value: "incidents"
             # Cache write-through + file d'attente resync (emptyDir) ;
