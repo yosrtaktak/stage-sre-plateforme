@@ -52,6 +52,7 @@ CACHE_FILE = os.environ.get("CACHE_FILE", "/data/cache.json")
 LEGACY_INDEX = os.environ.get("INDEX_FILE", "/data/index.json")  # migration v1
 PORT = int(os.environ.get("PORT", "8100"))
 RESYNC_MIN_S = 60          # au plus 1 tentative de resync par minute
+SAVE_EVERY = 25            # resync : cache réécrit tous les 25 documents
 KEEPALIVE_S = 12 * 3600    # ping Qdrant 2x/jour (anti-suspension free tier)
 
 SEVERITIES = ("critical", "warning", "info")
@@ -60,6 +61,7 @@ _lock = threading.Lock()
 _cache = {"docs": [], "pending": []}   # docs: [{id, payload, vec}]
 _coll_ready = False
 _last_resync = 0.0
+_resync_running = threading.Lock()   # une seule resync à la fois
 
 
 def log(msg):
@@ -243,7 +245,20 @@ def add_doc(title, text, tags, meta=None):
 
 
 def resync(force=False):
-    """Rejoue la file des documents jamais poussés vers Qdrant."""
+    """Rejoue la file des documents jamais poussés vers Qdrant.
+    Une seule resync à la fois : /healthz en relance une par minute ; sans
+    ce verrou, une resync longue (réhydratation de ~230 documents) voyait
+    plusieurs threads parcourir la MÊME file en parallèle -> documents
+    renvoyés N fois, CPU saturé, pod NotReady."""
+    if not _resync_running.acquire(blocking=False):
+        return
+    try:
+        _resync(force)
+    finally:
+        _resync_running.release()
+
+
+def _resync(force):
     global _last_resync
     if not QDRANT_URL:
         return
@@ -254,6 +269,7 @@ def resync(force=False):
     with _lock:
         pending = list(_cache["pending"])
         docs = {d["id"]: d for d in _cache["docs"]}
+    done = 0
     for pid in pending:
         d = docs.get(pid)
         try:
@@ -269,11 +285,22 @@ def resync(force=False):
                 log(f"resync ok : {d['payload']['title']}")
         except Exception as e:
             log(f"resync en échec (retentera) : {e}")
+            with _lock:
+                _save()
             return
         with _lock:
             if pid in _cache["pending"]:
                 _cache["pending"].remove(pid)
-                _save()
+                done += 1
+                # Sauvegarde par lots : réécrire le cache (~10 Mo) après
+                # CHAQUE document saturait le CPU (limite 100m) et bloquait
+                # /healthz pendant une réhydratation complète (pod NotReady
+                # ~25 min). Un crash entre deux lots ne fait que re-pousser
+                # <= SAVE_EVERY documents (upsert idempotent).
+                if done % SAVE_EVERY == 0:
+                    _save()
+    with _lock:
+        _save()
 
 
 def _rehydrate():
