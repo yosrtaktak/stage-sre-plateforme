@@ -70,15 +70,23 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /qdrant/storage
+  # apiVersion/kind/volumeMode/status explicites : l'API server les ajoute
+  # par défaut ; absents du manifest, ArgoCD voit un écart permanent
+  # (StatefulSet OutOfSync, ré-appliqué en boucle par selfHeal).
   volumeClaimTemplates:
-    - metadata:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
         name: storage
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: local-path
+        volumeMode: Filesystem
         resources:
           requests:
             storage: 1Gi
+      status:
+        phase: Pending
 ---
 apiVersion: v1
 kind: Service
