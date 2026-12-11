@@ -85,7 +85,16 @@ jobs:
           name: sbom-bridge-${{ steps.meta.outputs.tag }}
           path: bridge-${{ steps.meta.outputs.tag }}.spdx.json
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      # 12/2026 : cosign v2.5.2 (défaut de l'installer v3 épinglé en août)
+      # échouait systématiquement à l'écriture Rekor v1 (« giving up after
+      # 4 attempt(s) »). Installer à jour, mais cosign maintenu en v2 (même
+      # format de signature .sig/.att que les 13 images déjà signées et que
+      # la vérification côté StackRox) — v2.6.6 = dernière v2 (correctifs
+      # GHSA-vv3j-mww7-7h5p, GHSA-m887-h3mp-ww97). Passage en v3 (bundles,
+      # Rekor v2) = décision à part, à valider avec la vérification admission.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
       - name: cosign sign + attest (keyless, sur le digest)
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
