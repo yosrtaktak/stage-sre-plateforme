@@ -557,16 +557,39 @@ def _recent_incidents(exclude_fp=None, n=3):
 # --------------------------------------------------------------------------
 #  Slack (amélioration 2 : Block Kit)
 # --------------------------------------------------------------------------
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """12/2026 : un webhook invalide (ex. placeholder .../services/XXX) est
+    REDIRIGÉ (302) par Slack vers sa documentation ; urllib suivait la
+    redirection, recevait la page HTML en 200 et le bridge loggait
+    « posted » alors que rien n'arrivait dans #sre-agent. On refuse donc
+    toute redirection : elle remonte en HTTPError 302 -> « slack error »."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_slack_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def _slack_send(payload):
+    """Envoie au webhook Slack. Retourne True seulement si Slack a répondu
+    exactement « ok » (contrat des Incoming Webhooks) ; sinon logge
+    « slack error » et retourne False. Ne lève jamais (non bloquant)."""
     try:
         with open(SLACK_WEBHOOK_FILE) as f:
             url = f.read().strip()
         req = urllib.request.Request(
             url, data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=15)
+        with _slack_opener.open(req, timeout=15) as r:
+            body = r.read(200).decode("utf-8", "replace").strip()
+        if body != "ok":
+            log(f"slack error: réponse inattendue du webhook "
+                f"(HTTP {r.status}) : {body[:80]!r}")
+            return False
+        return True
     except Exception as e:
         log(f"slack error: {e}")
+        return False
 
 
 def slack_post(text):
@@ -646,7 +669,7 @@ def slack_post_rich(title, severity, slo, analysis, runbook_url=None):
             "type": "button",
             "text": {"type": "plain_text", "text": "📊 Dashboard"},
             "url": runbook_url}]})
-    _slack_send({"attachments": [{
+    return _slack_send({"attachments": [{
         "color": SEV_COLORS.get(severity, "#439FE0"), "blocks": blocks}]})
 
 
@@ -1411,7 +1434,7 @@ def investigate(alert, postmortem=False):
     if not postmortem:
         _store_diag(fp, analysis)    # servira au post-mortem de cette alerte
     icon = "📋 Post-mortem" if postmortem else "🤖 Diagnostic"
-    slack_post_rich(
+    slack_ok = slack_post_rich(
         title=f"{icon} — {labels.get('alertname', '?')}",
         severity=labels.get("severity", "?"),
         slo=labels.get("slo", "?"),
@@ -1452,10 +1475,17 @@ def investigate(alert, postmortem=False):
               "git_commit": deploys[0][1] if deploys else "",
               "git_repo_paths": ",".join(d[3] for d in deploys),
               "synced_at": deploys[0][4] if deploys else ""})
-    _metrics["postmortems_posted" if postmortem
-             else "investigations_posted"] += 1
-    log(f"{'postmortem' if postmortem else 'investigation'} posted "
-        f"for {labels.get('alertname')}")
+    # 12/2026 : « posted » et le compteur ne sont émis que si Slack a
+    # réellement accepté le message (le reste du traitement — RAG, Grafana —
+    # est inchangé et indépendant de Slack).
+    if slack_ok:
+        _metrics["postmortems_posted" if postmortem
+                 else "investigations_posted"] += 1
+        log(f"{'postmortem' if postmortem else 'investigation'} posted "
+            f"for {labels.get('alertname')}")
+    else:
+        log(f"{'postmortem' if postmortem else 'investigation'} NON posté "
+            f"sur Slack pour {labels.get('alertname')} (voir slack error)")
     # 05/08 — validation humaine : un post-mortem AUTO n'est qu'une hypothèse
     # tant que l'équipe ne l'a pas confirmé. Le rappel donne la clé exacte
     # (« alerte — date ») à passer au /validate du RAG ; un document validé
