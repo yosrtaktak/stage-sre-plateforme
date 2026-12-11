@@ -156,8 +156,13 @@ toolsets:
           http://postmortem-rag.monitoring.svc.cluster.local:8100/search
           -H 'Content-Type: application/json'
           -d '{"query": "{{ query }}", "k": 5}'
+        # 12/2026 : Holmes 0.36 attend un DICTIONNAIRE {nom: {type,
+        # description}} — l'ancien format liste faisait rejeter tout le
+        # toolset au démarrage (« Toolset 'incidents/search' is invalid ») :
+        # l'agent n'a jamais pu consulter la mémoire des incidents.
         parameters:
-          - name: query
+          query:
+            type: string
             description: "Description de la panne recherchée (symptômes, service, erreur)"
   # Kiali : la santé du mesh vue par le plan de contrôle — permet de VOIR
   # directement un problème d'enrôlement ambient (au lieu de le déduire des
@@ -175,7 +180,8 @@ toolsets:
         command: >-
           curl -s "http://kiali.monitoring.svc.cluster.local:20001/kiali/api/namespaces/{{ namespace }}/health?type=workload&rateInterval=10m"
         parameters:
-          - name: namespace
+          namespace:
+            type: string
             description: "Namespace à inspecter (ex. online-boutique)"
       - name: kiali_istio_validations
         description: >-
@@ -184,7 +190,8 @@ toolsets:
         command: >-
           curl -s "http://kiali.monitoring.svc.cluster.local:20001/kiali/api/istio/validations?namespaces={{ namespace }}"
         parameters:
-          - name: namespace
+          namespace:
+            type: string
             description: "Namespace à inspecter"
 
 # Sobriété : le nœud est partagé avec toute la stack d'observabilité.
