@@ -151,11 +151,17 @@ toolsets:
           Interprétation : score < 0,6 = sans rapport, à ignorer ; >= 0,7 =
           récidive probable — vérifier si le remède passé s'applique encore
           avant de le recommander.
+        # Holmes échappe déjà chaque paramètre (shlex.quote) : ne JAMAIS placer
+        # {{ query }} entre guillemets. L'ancien -d '{"query": "{{ query }}"}'
+        # cassait le JSON dès que la requête contenait un espace. jq construit
+        # le JSON (accents, guillemets et apostrophes compris).
         command: >-
-          curl -s -X POST
+          printf '%s' {{ query }}
+          | jq -Rs '{query: ., k: 5}'
+          | curl -s -X POST
           http://postmortem-rag.monitoring.svc.cluster.local:8100/search
           -H 'Content-Type: application/json'
-          -d '{"query": "{{ query }}", "k": 5}'
+          --data-binary @-
         # 12/2026 : Holmes 0.36 attend un DICTIONNAIRE {nom: {type,
         # description}} — l'ancien format liste faisait rejeter tout le
         # toolset au démarrage (« Toolset 'incidents/search' is invalid ») :
@@ -177,8 +183,9 @@ toolsets:
         description: >-
           Santé des workloads d'un namespace vue par Kiali (statuts des
           requêtes entrantes/sortantes par workload dans le mesh).
+        # Kiali 2.x : /namespaces/<ns>/health n'existe plus (404).
         command: >-
-          curl -s "http://kiali.monitoring.svc.cluster.local:20001/kiali/api/namespaces/{{ namespace }}/health?type=workload&rateInterval=10m"
+          curl -s "http://kiali.monitoring.svc.cluster.local:20001/kiali/api/clusters/health?namespaces={{ namespace }}&type=workload&rateInterval=10m"
         parameters:
           namespace:
             type: string
