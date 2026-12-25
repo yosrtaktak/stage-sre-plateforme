@@ -813,8 +813,11 @@ loki:
         cpu: 50m
         memory: 128Mi
       limits:
-        cpu: 200m
-        memory: 256Mi
+        # 25/12/2026 : à 200m, Loki était bridé en continu et ne répondait plus
+        # à sa sonde readiness en 1 s (pod bloqué à 1/2). Mémoire : 250 Mo
+        # utilisés sur 256, risque d'OOMKill.
+        cpu: 500m
+        memory: 512Mi
 
   # On désactive tout le reste (mode mono-binaire minimal).
   chunksCache:
@@ -1177,7 +1180,8 @@ otelAgent:
       cpu: 50m
     limits:
       memory: 400Mi
-      cpu: 200m
+      # 25/12/2026 : bridé à 200m (« sending queue is full », logs perdus).
+      cpu: 500m
 
   config:
     processors:
